@@ -1401,7 +1401,25 @@ public abstract class BesuControllerBuilder implements MiningConfigurationOverri
         mergePeerFilter,
         synchronizerConfiguration,
         scheduler,
-        forkIdManager);
+        forkIdManager,
+        isCellProofBlobsActive(protocolContext));
+  }
+
+  /**
+   * Whether the fork at the chain head is one whose blob transactions carry cell proofs, which is
+   * what eth/72 needs to be of any use: its pooled form replaces the blob payloads with cells a
+   * peer can fetch instead, and a blob transaction of the older type has none.
+   *
+   * @param protocolContext the protocol context, for the chain head
+   * @return true if Osaka, or a later fork, is active at the chain head
+   */
+  private boolean isCellProofBlobsActive(final ProtocolContext protocolContext) {
+    return genesisConfigOptions
+        .getOsakaTime()
+        .stream()
+        .anyMatch(
+            osakaTime ->
+                protocolContext.getBlockchain().getChainHeadHeader().getTimestamp() >= osakaTime);
   }
 
   /**

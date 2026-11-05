@@ -344,6 +344,31 @@ public class TransactionPoolSaveRestoreTest extends AbstractTransactionPoolTestB
         .isEqualTo(false);
   }
 
+  @Test
+  public void dumpFileWithAnUnreadableLineRestoresTheRest() throws IOException {
+    // A line that does not read back, as a crash during the last write leaves behind, used to
+    // abort the whole restore from wherever it sat in the file: every later transaction was
+    // skipped and the file was neither trimmed nor deleted.
+    final var contentWithABadLineInTheMiddle =
+        """
+        luFoC+FcBgIID6IITiIcf////////gASAwAGga1337/7O7cp7jaMTu9X230+6mLJciebaO5nrsgDRp1CgA5MCvzfmS4H3NqF0DIxJGl8atRTkKmFwLMZgPpkVTqQ=
+        rnotbase64!!!
+        ruFoC+FcBgIID6IITiIcf////////gASAwAGglm0VMcNQmOS0aE5CJP1Lm7eBbFQIRvmwgUcfEka9sVagYWy/2d2tJHojo2smAIJgwLbud9Dr+f1lbxo1dSOBfmE=
+        """;
+
+    Files.writeString(saveFilePath, contentWithABadLineInTheMiddle);
+
+    givenAllTransactionsAreValid();
+
+    this.transactionPool =
+        createTransactionPool(b -> b.enableSaveRestore(true).saveFile(saveFilePath.toFile()));
+
+    // both readable transactions arrive, including the one after the bad line
+    await().until(() -> transactionPool.getPendingTransactions().size() == 2);
+    // and the file is still taken as fully processed, so it is not read again on the next start
+    await().until(() -> !saveFilePath.toFile().exists());
+  }
+
   private String transaction2Base64(final Transaction transaction) {
     final BytesValueRLPOutput rlp = new BytesValueRLPOutput();
     TransactionEncoder.encodeRLP(transaction, rlp, EncodingContext.POOLED_TRANSACTION);

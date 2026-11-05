@@ -105,6 +105,13 @@ import org.slf4j.LoggerFactory;
  */
 public class TransactionPool implements BlockAddedObserver {
   private static final Logger LOG = LoggerFactory.getLogger(TransactionPool.class);
+
+  /**
+   * The restore outcome of a saved line that could not be read back. Counted as processed, since
+   * reading it again would fail the same way, but not as added.
+   */
+  private static final String UNREADABLE_LINE = "UNREADABLE";
+
   private final Supplier<PendingTransactions> pendingTransactionsSupplier;
   private final BlobCache cacheForBlobsOfTransactionsAddedToABlock;
   private volatile PendingTransactions pendingTransactions = new DisabledPendingTransactions();
@@ -1223,12 +1230,26 @@ public class TransactionPool implements BlockAddedObserver {
                     .takeWhile(unused -> !isCancelled.get())
                     .map(
                         line -> {
-                          final var scoreStr = parseScore(line);
-                          final byte score =
-                              scoreStr.isEmpty() ? MAX_SCORE : Byte.parseByte(scoreStr);
-                          final boolean isLocal = line.charAt(scoreStr.length()) == 'l';
-                          final Transaction tx =
-                              SavedTransactionCodec.decode(line.substring(scoreStr.length() + 1));
+                          final byte score;
+                          final boolean isLocal;
+                          final Transaction tx;
+                          try {
+                            final var scoreStr = parseScore(line);
+                            score = scoreStr.isEmpty() ? MAX_SCORE : Byte.parseByte(scoreStr);
+                            isLocal = line.charAt(scoreStr.length()) == 'l';
+                            tx =
+                                SavedTransactionCodec.decode(line.substring(scoreStr.length() + 1));
+                          } catch (final RuntimeException e) {
+                            // One line that does not read back must not take the rest of the file
+                            // with it: the exception would otherwise escape this stream, leaving
+                            // every later transaction unloaded and the file neither trimmed nor
+                            // deleted. A crash during the last write is enough to produce one.
+                            // Only the reading of the line is guarded: a failure of the pool
+                            // itself, below, is not a line this one can skip past.
+                            LOG.warn(
+                                "Not restoring unreadable saved transaction: {}", e.toString());
+                            return UNREADABLE_LINE;
+                          }
                           final boolean hasPriority = isPriorityTransaction(tx, isLocal);
                           final ValidationResult<TransactionInvalidReason> result =
                               addTransaction(tx, isLocal, hasPriority, score).result();

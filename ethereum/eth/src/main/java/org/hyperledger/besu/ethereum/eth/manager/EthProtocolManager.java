@@ -93,7 +93,8 @@ public class EthProtocolManager implements ProtocolManager, MinedBlockObserver {
       final Optional<MergePeerFilter> mergePeerFilter,
       final SynchronizerConfiguration synchronizerConfiguration,
       final EthScheduler scheduler,
-      final ForkIdManager forkIdManager) {
+      final ForkIdManager forkIdManager,
+      final boolean cellProofBlobsActive) {
     this.networkId = networkId;
     this.peerValidators = peerValidators;
     this.scheduler = scheduler;
@@ -111,7 +112,8 @@ public class EthProtocolManager implements ProtocolManager, MinedBlockObserver {
     this.blockBroadcaster =
         new BlockBroadcaster(ethContext, ethereumWireProtocolConfiguration.getMaxMessageSize());
 
-    this.supportedCapabilities = calculateCapabilities(ethereumWireProtocolConfiguration);
+    this.supportedCapabilities =
+        calculateCapabilities(ethereumWireProtocolConfiguration, cellProofBlobsActive);
 
     subscribeBlockRangeBroadcaster(ethContext, blockchain);
 
@@ -151,7 +153,9 @@ public class EthProtocolManager implements ProtocolManager, MinedBlockObserver {
         mergePeerFilter,
         synchronizerConfiguration,
         scheduler,
-        new ForkIdManager(blockchain, Collections.emptyList(), Collections.emptyList()));
+        new ForkIdManager(blockchain, Collections.emptyList(), Collections.emptyList()),
+        // a test harness exercises the wire protocol, not the fork schedule
+        true);
   }
 
   public EthContext ethContext() {
@@ -167,12 +171,26 @@ public class EthProtocolManager implements ProtocolManager, MinedBlockObserver {
     return EthProtocol.NAME;
   }
 
+  /**
+   * The versions this node offers to peers.
+   *
+   * <p>eth/72 is offered only on a chain whose blob transactions carry cell proofs. Its pooled form
+   * replaces the blob payloads with the cells a peer can fetch instead, and a blob transaction of
+   * the older type has no cells, so there is nothing to fetch and nothing to send: two peers that
+   * negotiated eth/72 before that fork would exchange no blob transactions at all. The decision is
+   * made here, once, so a node that was running before the fork activated offers eth/71 until it is
+   * restarted — the safe direction, since eth/71 serves blob transactions of either type.
+   *
+   * @param ethProtocolConfiguration the wire protocol configuration, for its version bounds
+   * @param cellProofBlobsActive whether the fork at the chain head uses cell proof blobs
+   * @return the capabilities to advertise
+   */
   private List<Capability> calculateCapabilities(
-      final EthProtocolConfiguration ethProtocolConfiguration) {
+      final EthProtocolConfiguration ethProtocolConfiguration, final boolean cellProofBlobsActive) {
     final List<Capability> capabilities = new ArrayList<>();
 
     for (final EthProtocolVersion version : EthProtocolVersion.values()) {
-      if (version.isAdvertised()) {
+      if (version.isAdvertised() && (cellProofBlobsActive || version != EthProtocolVersion.V72)) {
         capabilities.add(version.getCapability());
       }
     }

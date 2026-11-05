@@ -1436,8 +1436,33 @@ public final class EthProtocolManagerTest {
     assertThat(capability.getVersion()).isEqualTo(ethManager.getHighestProtocolVersion());
   }
 
+  @Test
+  public void shouldOfferEthSeventyTwoOnlyWhenCellProofBlobsAreActive() {
+    // eth/72 replaces the blob payloads of a pooled transaction with cells a peer can fetch
+    // instead, and a blob transaction of the older type has none: two peers that negotiated it
+    // before the fork would exchange no blob transactions at all.
+    assertThat(createEthManager(SyncMode.SNAP, EthProtocolConfiguration.DEFAULT, false))
+        .extracting(EthProtocolManager::getSupportedCapabilities)
+        .satisfies(
+            capabilities ->
+                assertThat(capabilities).doesNotContain(EthProtocolVersion.V72.getCapability()));
+
+    assertThat(createEthManager(SyncMode.SNAP, EthProtocolConfiguration.DEFAULT, true))
+        .extracting(EthProtocolManager::getSupportedCapabilities)
+        .satisfies(
+            capabilities ->
+                assertThat(capabilities).contains(EthProtocolVersion.V72.getCapability()));
+  }
+
   private EthProtocolManager createEthManager(
       final SyncMode syncMode, final EthProtocolConfiguration ethProtocolConfiguration) {
+    return createEthManager(syncMode, ethProtocolConfiguration, true);
+  }
+
+  private EthProtocolManager createEthManager(
+      final SyncMode syncMode,
+      final EthProtocolConfiguration ethProtocolConfiguration,
+      final boolean cellProofBlobsActive) {
     final SynchronizerConfiguration syncConfig = mock(SynchronizerConfiguration.class);
     when(syncConfig.getSyncMode()).thenReturn(syncMode);
     EthContext ethContext = mock(EthContext.class);
@@ -1457,7 +1482,8 @@ public final class EthProtocolManagerTest {
             Optional.empty(),
             syncConfig,
             mock(EthScheduler.class),
-            mock(ForkIdManager.class))) {
+            mock(ForkIdManager.class),
+            cellProofBlobsActive)) {
 
       return ethManager;
     }

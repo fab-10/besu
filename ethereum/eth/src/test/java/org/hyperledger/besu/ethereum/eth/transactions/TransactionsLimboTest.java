@@ -401,6 +401,53 @@ class TransactionsLimboTest extends TrustedSetupClassLoaderExtension {
     verify(resubmitter, never()).submit(any(), anyBoolean(), anyBoolean(), anyByte());
   }
 
+  @Test
+  void keepsTheAnnouncementOfAPeerItPassedOver() {
+    // Exactly the lower half is wanted, so covering it takes two peers and a third can be
+    // redundant. The one that announced the same cells as a peer already covering them is passed
+    // over, not spent: when the peer that was asked answers nothing, it is what fills the gap.
+    limbo = limboRequesting(range(0, 64));
+
+    final EthPeer holdsUpperHalf = announcingPeer(range(32, 64), range(32, 64));
+    final EthPeer alsoHoldsLowerHalf = announcingPeer(range(0, 32), range(0, 32));
+    final EthPeer holdsLowerHalfButStaysSilent = announcingPeer(range(0, 32), null);
+    // oldest first, since the most recent announcement is the one preferred
+    announce(holdsUpperHalf, alsoHoldsLowerHalf, holdsLowerHalfButStaysSilent);
+
+    limbo.addIncompleteBlob(blobTx, false, false, SCORE);
+
+    assertThat(requestedOf(holdsLowerHalfButStaysSilent)).isEqualTo(range(0, 32));
+    assertThat(requestedOf(holdsUpperHalf)).isEqualTo(range(32, 64));
+    assertThat(requestedOf(alsoHoldsLowerHalf)).isEqualTo(range(0, 32));
+    // half the cells gathered is enough to rebuild the blob, so every cell comes back
+    assertThat(resubmittedCellMask()).isEqualTo(CellMask.FULL);
+  }
+
+  @Test
+  void samplesAsAProviderWhenNoCustodyIsReported() {
+    // A consensus client reporting an empty custody set leaves nothing to ask for, and a
+    // transaction sampled with an empty mask would be parked holding no cells and asking for
+    // none, which no round can complete: it would be handed back to the pool still missing its
+    // blob data, parked again, and then dropped by the round that was tidying up after itself.
+    limbo = limboRequesting(CellMask.EMPTY);
+
+    announce(
+        announcingPeer(CellMask.FULL, CellMask.FULL), announcingPeer(CellMask.FULL, CellMask.FULL));
+
+    limbo.addIncompleteBlob(blobTx, false, false, SCORE);
+
+    assertThat(unionOfRequests().cardinality()).isEqualTo(CELLS_TO_RECOVER_BLOB);
+    assertThat(resubmittedCellMask()).isEqualTo(CellMask.FULL);
+  }
+
+  /**
+   * A limbo that asks for exactly {@code custody}, which {@link CellMask#randomSubset} hands back
+   * unchanged when it holds no more cells than the sampler would ask for.
+   */
+  private TransactionsLimbo limboRequesting(final CellMask custody) {
+    return new TransactionsLimbo(ethContext, () -> custody, resubmitter, _ -> false, new Random(1));
+  }
+
   private CellMask requestedOf(final EthPeer peer) {
     return requests.stream()
         .filter(request -> request.getKey().equals(peer))

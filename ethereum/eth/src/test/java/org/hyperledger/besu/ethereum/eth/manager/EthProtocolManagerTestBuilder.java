@@ -265,6 +265,7 @@ public class EthProtocolManagerTestBuilder {
         mergePeerFilter,
         synchronizerConfiguration,
         ethScheduler,
-        forkIdManager);
+        forkIdManager,
+        true);
   }
 }

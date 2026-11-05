@@ -332,14 +332,23 @@ public class TransactionsLimbo implements TransactionsAnnouncedListener, BlockAd
    * @return the cells to request, at most half of them
    */
   private CellMask getCellMask() {
-    final CellMask wantedCells;
     if (random.nextInt(100) < PROVIDER_PERCENTAGE) {
       // act as a provider for this transaction, holding every cell for other nodes to fetch
-      wantedCells = CellMask.FULL;
-    } else {
-      wantedCells = custodyColumnsSupplier.get();
+      return CellMask.FULL.randomSubset(CELLS_TO_RECOVER_BLOB, random);
     }
-    return wantedCells.randomSubset(CELLS_TO_RECOVER_BLOB, random);
+    final CellMask custodyCells = custodyColumnsSupplier.get();
+    if (custodyCells.isEmpty()) {
+      // A consensus client reporting an empty custody set leaves nothing to ask for, and a
+      // transaction sampled with an empty mask would be parked holding no cells and asking for
+      // none, which no round can ever complete. Sample it as a provider would instead: holding
+      // cells nothing obliges this node to hold costs it a fetch, where the alternative is a
+      // transaction it can neither serve nor pool.
+      LOG.atDebug()
+          .setMessage("Empty blob custody set reported, sampling as a provider instead")
+          .log();
+      return CellMask.FULL.randomSubset(CELLS_TO_RECOVER_BLOB, random);
+    }
+    return custodyCells.randomSubset(CELLS_TO_RECOVER_BLOB, random);
   }
 
   private boolean hasEnoughAnnouncements(final Hash txHash, final CellMask requestedCellMask) {
@@ -347,6 +356,19 @@ public class TransactionsLimbo implements TransactionsAnnouncedListener, BlockAd
     return peersAndMasks != null && hasEnoughAnnouncements(peersAndMasks, requestedCellMask);
   }
 
+  /**
+   * Whether the peers that announced a transaction can, between them, cover the cells wanted of it.
+   *
+   * <p>At least two of them must have announced it, deliberately, even when one alone covers the
+   * request: asking the only peer that announced a transaction tells that peer exactly which cells
+   * this node lacks, and it is the peer best placed to make something of that. The cost is that a
+   * transaction announced by a single peer is not sampled, and is dropped when its entry expires;
+   * another peer announcing it in the meantime is what normally saves it.
+   *
+   * @param peersAndMasks what each peer announced, oldest first
+   * @param requestedCellMask the cells wanted of the transaction
+   * @return true if sampling can proceed
+   */
   private boolean hasEnoughAnnouncements(
       final SequencedMap<EthPeer, CellMask> peersAndMasks, final CellMask requestedCellMask) {
     if (peersAndMasks.size() < 2) {
@@ -375,11 +397,16 @@ public class TransactionsLimbo implements TransactionsAnnouncedListener, BlockAd
     }
 
     final Map<EthPeer, CellMask> selectedPeers = new HashMap<>();
+    // Taken newest first, and put back below unless they are being asked. An announcement is only
+    // spent by being asked: one passed over because an earlier peer in this loop already covered
+    // its cells may be the only peer holding part of a gap a later round has to fill.
+    final List<Map.Entry<EthPeer, CellMask>> taken = new ArrayList<>();
     CellMask remainingMask = cellMask;
 
     while (!peersAndMasks.isEmpty() && !remainingMask.isEmpty()) {
       // prefer most recent peers
       final Map.Entry<EthPeer, CellMask> peerAndMask = peersAndMasks.pollLastEntry();
+      taken.add(peerAndMask);
       // Only what is still missing: intersecting with the whole request instead would ask a peer
       // again for cells an earlier peer in this loop is already covering, which for a peer holding
       // everything means fetching a second full copy of the blob.
@@ -391,11 +418,19 @@ public class TransactionsLimbo implements TransactionsAnnouncedListener, BlockAd
       remainingMask = remainingMask.without(peerRequestMask);
     }
 
-    if (remainingMask.isEmpty()) {
-      return selectedPeers;
+    // A request this round cannot cover in full is not made at all, so none of these peers is
+    // asked and every one of them keeps its announcement.
+    final boolean covered = remainingMask.isEmpty();
+    // Oldest of the taken first, so that putting them back at the tail restores the order the
+    // next round reads them in.
+    for (int i = taken.size() - 1; i >= 0; i--) {
+      final Map.Entry<EthPeer, CellMask> peerAndMask = taken.get(i);
+      if (!covered || !selectedPeers.containsKey(peerAndMask.getKey())) {
+        peersAndMasks.put(peerAndMask.getKey(), peerAndMask.getValue());
+      }
     }
 
-    return emptyMap();
+    return covered ? selectedPeers : emptyMap();
   }
 
   private void processGetCells(final Hash txHash) {

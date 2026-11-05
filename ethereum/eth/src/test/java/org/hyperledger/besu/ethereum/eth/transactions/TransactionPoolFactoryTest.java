@@ -481,7 +481,8 @@ public class TransactionPoolFactoryTest {
             Optional.empty(),
             syncConfig,
             mock(EthScheduler.class),
-            mock(ForkIdManager.class));
+            mock(ForkIdManager.class),
+            true);
   }
 
   @Test
