@@ -519,6 +519,13 @@ class EthServer {
     final Iterable<Hash> hashes = getCells.pooledTransactions();
     final CellMask reqCellMask = getCells.cellMask();
 
+    if (reqCellMask.isEmpty()) {
+      // A request for no cells would match every blob transaction named, since an empty mask is
+      // contained in any held one: answer with the nothing that was asked for, instead of echoing
+      // the hashes back with empty cell groups attached.
+      return CellsMessage.create(List.of(), List.of(), reqCellMask);
+    }
+
     final boolean traceEnabled = LOG.isTraceEnabled();
     final Iterable<Hash> hashesToProcess;
     if (traceEnabled) {
@@ -566,6 +573,16 @@ class EthServer {
       }
 
       final BlobsWithCommitments bwc = tx.getBlobsWithCommitments().orElseThrow();
+
+      if (!bwc.hasCells()) {
+        // A blob type from before cells existed. Its mask reads as full, so this has to be asked
+        // before the mask is trusted, or the cells read below would not be there.
+        LOG.atTrace()
+            .setMessage("Ignoring blob tx {} of a blob type that carries no cells")
+            .addArgument(tx::toTraceLog)
+            .log();
+        continue;
+      }
 
       // All blobs of a transaction share one mask, enforced by BlobsWithCommitments, so a single
       // check covers every bundle read below.
